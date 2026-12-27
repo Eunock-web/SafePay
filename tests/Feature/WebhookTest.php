@@ -63,4 +63,22 @@ class WebhookTest extends TestCase
 
         Queue::assertNothingPushed();
     }
+
+    /** @test */
+    public function it_processes_declined_transactions(): void
+    {
+        Queue::fake();
+
+        $this->signedPost(['name' => 'transaction.declined', 'entity' => ['id' => 12]])->assertStatus(200);
+
+        Queue::assertPushed(ProcessWebhook::class, 1);
+    }
+
+    /** @test */
+    public function it_returns_403_on_a_malformed_signature_header(): void
+    {
+        foreach (['t', 's', 't=1,s', 't=,s=', ''] as $header) {
+            $this->postJson('/webhook/fedapay', [], ['X-FEDAPAY-SIGNATURE' => $header])->assertStatus(403);
+        }
+    }
 }

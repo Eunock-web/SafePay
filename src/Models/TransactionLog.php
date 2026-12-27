@@ -10,18 +10,14 @@ class TransactionLog extends Model
 {
     use HasUuids;
 
-    protected $fillable = [
-        'transaction_id',
-        'client_id',
-        'prestataire_id',
-        'description',
-        'status',
-        'metadata'
-    ];
-
     protected $casts = [
         'metadata' => 'array',
     ];
+
+    public function getTable(): string
+    {
+        return config('safepay.table_prefix', '') . 'transaction_logs';
+    }
 
     public function transaction(): BelongsTo
     {

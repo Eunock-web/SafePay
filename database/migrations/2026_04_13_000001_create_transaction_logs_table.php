@@ -10,11 +10,11 @@ return new class extends Migration {
      */
     public function up(): void
     {
-        Schema::create('transaction_logs', function (Blueprint $table) {
+        Schema::create(config('safepay.table_prefix', '') . 'transaction_logs', function (Blueprint $table) {
             $table->uuid('id')->primary();
             $table->string('transaction_id')->index();  // Plain reference to FedaPay transaction_id. Cannot be constrained UUID because logs are created BEFORE transactions sometimes.
-            $table->foreignUuid('client_id')->nullable()->constrained('users')->onDelete('cascade');
-            $table->foreignUuid('prestataire_id')->nullable()->constrained('users')->onDelete('cascade');
+            $table->foreignUuid('client_id')->nullable()->constrained('users')->restrictOnDelete();
+            $table->foreignUuid('prestataire_id')->nullable()->constrained('users')->restrictOnDelete();
             $table->string('description')->nullable();
             $table->string('status')->nullable();
             $table->json('metadata')->nullable();
@@ -27,6 +27,6 @@ return new class extends Migration {
      */
     public function down(): void
     {
-        Schema::dropIfExists('transaction_logs');
+        Schema::dropIfExists(config('safepay.table_prefix', '') . 'transaction_logs');
     }
 };

@@ -2,6 +2,7 @@
 namespace Safepay\Services;
 
 use InvalidArgumentException;
+use FedaPay\Currency;
 use FedaPay\FedaPay;
 use FedaPay\Payout as FedapayPayout;
 use FedaPay\Transaction as FedaPayTransaction;
@@ -16,6 +17,10 @@ class FedapayService{
                 throw new InvalidArgumentException('Configuration FedaPay incomplète. Vérifiez votre .env');
             }
 
+            if (app()->isProduction() && !in_array($environment, ['live', 'production'], true)) {
+                Log::warning("Safepay: FEDAPAY_ENVIRONMENT vaut '$environment' en production, les paiements reçus sont fictifs.");
+            }
+
             FedaPay::setApiKey($secretKey);
             FedaPay::setEnvironment($environment);
 
@@ -26,8 +31,8 @@ class FedapayService{
                 // Verify the status of the transaction in question
                 $transaction = FedaPayTransaction::retrieve($transactionId);
 
-                // Check transaction status
-                if ($transaction->status !== 'approved') {
+                // `transferred`: paid, and FedaPay already moved the funds to the merchant's account.
+                if (!in_array($transaction->status, ['approved', 'transferred'], true)) {
                     return [
                         'success' => false,
                         'message' => 'Transaction denied',
@@ -45,6 +50,44 @@ class FedapayService{
                 return [
                     'success' => false,
                     'error' => 'Une erreur est survenue lors de la vérification de la transaction.',
+                ];
+            }
+        }
+
+        /**
+         * ISO code of a FedaPay transaction's currency. FedaPay usually returns only a `currency_id`.
+         * Null when FedaPay cannot be reached: guessing could pay out in the wrong currency.
+         */
+        public function currencyIso(object $transaction): ?string {
+            $default = config('safepay.currency', 'XOF');
+            $iso = data_get($transaction, 'currency.iso');
+
+            if ($iso || !isset($transaction->currency_id)) {
+                return $iso ?: $default;
+            }
+
+            try {
+                $iso = data_get(Currency::retrieve($transaction->currency_id), 'iso');
+            } catch (\Exception $e) {
+                Log::error('FedaPay currencyIso exception: ' . $e->getMessage(), ['currency_id' => $transaction->currency_id]);
+                return null;
+            }
+
+            if (!$iso) {
+                Log::warning("Safepay: FedaPay ne donne pas le code de la devise, $default utilisé.", ['currency_id' => $transaction->currency_id]);
+            }
+
+            return $iso ?: $default;
+        }
+
+        public function retrievePayout(string $payoutId): array {
+            try {
+                return ['success' => true, 'data' => FedapayPayout::retrieve($payoutId)];
+            } catch (\Exception $e) {
+                Log::error('FedaPay retrievePayout exception: ' . $e->getMessage(), ['payout_id' => $payoutId]);
+                return [
+                    'success' => false,
+                    'error' => 'Une erreur est survenue lors de la vérification du versement.',
                 ];
             }
         }

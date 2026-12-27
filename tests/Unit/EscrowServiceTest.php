@@ -2,14 +2,11 @@
 namespace Safepay\Tests\Unit;
 
 use Safepay\Models\Transaction;
-use Safepay\Models\TransactionLog;
 use Safepay\Services\EscrowService;
 use Safepay\Services\FedapayService;
 use Safepay\Tests\TestCase;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
-use Safepay\Jobs\ReleaseEscrowJob;
 use Mockery;
 
 class EscrowServiceTest extends TestCase
@@ -23,6 +20,7 @@ class EscrowServiceTest extends TestCase
 
         // On crée un faux FedapayService qui ne contacte pas vraiment FedaPay
         $this->fedapayMock = Mockery::mock(FedapayService::class);
+        $this->fedapayMock->shouldReceive('currencyIso')->andReturn('XOF')->byDefault();
 
         $this->escrowService = new EscrowService($this->fedapayMock);
 
@@ -43,7 +41,7 @@ class EscrowServiceTest extends TestCase
             'amount' => 5000,
             'mode' => 'mobile_money',
             'description' => 'Test payment',
-            'custom_metadata' => []
+            'custom_metadata' => ['client_id' => 'client_uuid', 'prestataire_id' => 'prestataire_uuid']
         ];
 
         $this
@@ -79,7 +77,7 @@ class EscrowServiceTest extends TestCase
             'amount' => 5000,
             'mode' => 'mobile_money',
             'description' => 'Failed payment',
-            'custom_metadata' => []
+            'custom_metadata' => ['client_id' => 'client_uuid', 'prestataire_id' => 'prestataire_uuid']
         ];
 
         $this
@@ -102,7 +100,7 @@ class EscrowServiceTest extends TestCase
     public function it_rejects_release_if_transaction_not_in_escrow(): void
     {
         // On crée une transaction déjà libérée
-        Transaction::create([
+        Transaction::forceCreate([
             'transaction_id' => 'fedapay_tx_789',
             'client_id' => 'client_uuid',
             'prestataire_id' => 'prestataire_uuid',
@@ -122,7 +120,7 @@ class EscrowServiceTest extends TestCase
      */
     public function it_does_not_put_a_released_transaction_back_in_escrow_on_replay(): void
     {
-        Transaction::create([
+        Transaction::forceCreate([
             'transaction_id' => 'fedapay_tx_900',
             'client_id' => 'client_uuid',
             'prestataire_id' => 'prestataire_uuid',
@@ -132,7 +130,8 @@ class EscrowServiceTest extends TestCase
         ]);
 
         $this->fedapayMock->shouldReceive('verifyCollect')->andReturn(['success' => true, 'data' => (object) [
-            'id' => 'fedapay_tx_900', 'status' => 'approved', 'amount' => 5000, 'custom_metadata' => []
+            'id' => 'fedapay_tx_900', 'status' => 'approved', 'amount' => 5000,
+            'custom_metadata' => ['client_id' => 'client_uuid', 'prestataire_id' => 'prestataire_uuid']
         ]]);
 
         $this->escrowService->handleTransaction('fedapay_tx_900', 'prestataire_uuid');
@@ -185,37 +184,30 @@ class EscrowServiceTest extends TestCase
     private function fakeApprovedPayment(string $id): void
     {
         $this->fedapayMock->shouldReceive('verifyCollect')->andReturn(['success' => true, 'data' => (object) [
-            'id' => $id, 'status' => 'approved', 'amount' => 5000, 'custom_metadata' => []
+            'id' => $id, 'status' => 'approved', 'amount' => 5000,
+            'custom_metadata' => ['client_id' => 'c1', 'prestataire_id' => 'p1']
         ]]);
     }
 
     /** @test */
-    public function it_schedules_auto_release_after_the_escrow_delay(): void
+    public function it_saves_the_auto_release_date_with_the_payment(): void
     {
-        Queue::fake();
-        config(['queue.default' => 'database', 'queue.connections.database.driver' => 'database', 'safepay.escrow_delay' => 48]);
+        $this->freezeTime();
+        config(['safepay.escrow_delay' => 48]);
         $this->fakeApprovedPayment('fedapay_tx_950');
-
-        $this->escrowService->handleTransaction('fedapay_tx_950', 'p1');
-        // A replayed webhook must not schedule a second release.
         $this->escrowService->handleTransaction('fedapay_tx_950', 'p1');
 
-        Queue::assertPushed(ReleaseEscrowJob::class, 1);
-        Queue::assertPushed(ReleaseEscrowJob::class, fn ($job) => $job->transactionId === 'fedapay_tx_950' && $job->delay !== null);
+        $this->assertEquals(now()->addHours(48)->startOfSecond(), Transaction::firstOrFail()->release_at);
     }
 
     /** @test */
-    public function it_does_not_schedule_auto_release_on_sync_queue_or_zero_delay(): void
+    public function it_does_not_plan_an_auto_release_when_the_delay_is_zero(): void
     {
-        Queue::fake();
-        $this->fakeApprovedPayment('fedapay_tx_951');
-        $this->escrowService->handleTransaction('fedapay_tx_951', 'p1'); // sync driver
-
-        config(['queue.default' => 'database', 'queue.connections.database.driver' => 'database', 'safepay.escrow_delay' => 0]);
+        config(['safepay.escrow_delay' => 0]);
         $this->fakeApprovedPayment('fedapay_tx_952');
         $this->escrowService->handleTransaction('fedapay_tx_952', 'p1');
 
-        Queue::assertNothingPushed();
+        $this->assertNull(Transaction::firstOrFail()->release_at);
     }
 
     /** @test */
@@ -238,11 +230,13 @@ class EscrowServiceTest extends TestCase
         });
         config(['auth.providers.users.model' => SafepayTestUser::class, 'safepay.commission' => 2.5]);
         SafepayTestUser::create(['id' => 'p1', 'firstname' => 'A', 'lastname' => 'B', 'email' => 'a@b.c']);
-        Transaction::create(['transaction_id' => 'tx_pay', 'client_id' => 'c1', 'prestataire_id' => 'p1',
+        Transaction::forceCreate(['transaction_id' => 'tx_pay', 'client_id' => 'c1', 'prestataire_id' => 'p1',
             'amount' => 5000, 'currency' => 'XOF', 'status' => 'escrow_lock']);
 
         $payout = Mockery::mock();
         $payout->id = 77;
+        $payout->status = 'sent';
+        $this->fakeApprovedPayment('tx_pay');
         $payout->shouldReceive('sendNow')->once();
         $this->fedapayMock->shouldReceive('payout')->once()
             ->with(Mockery::on(fn ($d) => $d['amount'] === 4875))
