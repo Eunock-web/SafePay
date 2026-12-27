@@ -84,42 +84,68 @@ class User extends Authenticatable
 
 Le trait `HasPayments` ainsi que le package vous offrent des raccourcis intuitifs pour la gestion des fonds. Voici un aperçu des méthodes principales :
 
-### 1. Bloquer des fonds (Charge Escrow)
+### 1. Créer le paiement FedaPay
 
-Permet d'initier une transaction où l'argent du client sera bloqué dans le système.
+Créez la transaction **côté serveur**, avec le client et le prestataire dans `custom_metadata`. SafePay s'appuie uniquement sur ces valeurs pour savoir à qui appartient le paiement : sans elles, il est refusé.
 
 ```php
-$user = auth()->user();
-$prestataireId = 'uuid-du-prestataire';
-$transactionId = 'fedapay_tx_123456'; // L'identifiant propre à FedaPay
-
-$transaction = $user->chargeEscrow($transactionId, $prestataireId);
-
-// Vous pouvez utiliser le résultat de la transaction pour la suite.
+$transaction = \FedaPay\Transaction::create([
+    'description' => 'Commande #42',
+    'amount' => $order->price,
+    'currency' => ['iso' => 'XOF'],
+    'callback_url' => route('orders.callback', $order),
+    'custom_metadata' => [
+        'client_id' => $order->client_id,
+        'prestataire_id' => $order->prestataire_id,
+    ],
+]);
 ```
 
-### 2. Libérer les fonds (Release Escrow)
+### 2. Bloquer des fonds (Charge Escrow)
 
-Une fois la commande livrée ou le service validé, libérez les fonds pour que le prestataire les reçoive en effectuant un appel au service d'escrow :
+Vérifie le paiement auprès de FedaPay, bloque les fonds et valide votre commande.
 
 ```php
-use Safepay\Services\EscrowService;
+// Le prestataire et le montant viennent de VOTRE commande, jamais de la requête.
+$result = $request->user()->chargeEscrow($transactionId, $order->prestataire_id, $order->price);
 
-public function validerCommande(EscrowService $escrowService, $transactionId)
+if ($result['success']) {
+    $order->markAsPaid($result['transaction']); // Safepay\Models\Transaction
+}
+```
+
+L'appel échoue si le paiement appartient à un autre client, vise un autre prestataire ou n'a pas exactement le montant attendu. Il ne réussit **qu'une seule fois** par paiement : ensuite, `$result['already_charged']` vaut `true`. Un même paiement ne peut donc pas valider deux commandes.
+
+### 3. Libérer les fonds (Release Escrow)
+
+Une fois la commande livrée ou le service validé, le client libère les fonds pour que le prestataire les reçoive :
+
+```php
+use Illuminate\Http\Request;
+
+public function validerCommande(Request $request, string $transactionId)
 {
-    $result = $escrowService->release($transactionId);
+    // Seul le client qui a payé peut libérer les fonds.
+    $result = $request->user()->releaseEscrow($transactionId);
 
     if ($result['success']) {
-        return response()->json(['message' => 'Les fonds ont bien été libérés pour le prestataire.']);
+        return response()->json(['message' => 'Le versement au prestataire est lancé.', 'status' => $result['status']]);
     }
 
     return response()->json(['error' => $result['message']], 400);
 }
 ```
 
+> ⚠️ `EscrowService::release()` ne vérifie **pas** qui fait la demande. Réservez-le à un traitement interne ou à un administrateur dont vous avez contrôlé les droits.
+
+- **Statut** : `released` signifie que FedaPay a confirmé l'envoi. Tant que le versement est en cours, le statut reste `releasing`. S'il échoue, les fonds repassent en `escrow_lock` et vous pouvez relancer la libération.
+- **Confirmation des versements** : la commande `safepay:sync-payouts` est planifiée automatiquement toutes les 5 minutes. Le [planificateur Laravel](https://laravel.com/docs/scheduling#running-the-scheduler) (`php artisan schedule:run` en cron) doit donc être actif.
+- **Remboursement** : le paiement est revérifié auprès de FedaPay juste avant le versement. S'il a été remboursé, même partiellement, rien n'est versé et les fonds restent bloqués.
+- **Transaction SQL** : n'appelez jamais la libération dans un `DB::transaction()`, elle serait refusée. Un rollback effacerait la trace d'un versement déjà parti.
+
 > **Commission et délai** : `ESCROW_COMMISSION` (en %, défaut 2.5) est retenue sur le versement au prestataire (montant versé = montant − commission, enregistrée dans `transactions.commission`). `ESCROW_DELAY` (en heures, défaut 48, `0` pour désactiver) planifie une libération automatique via `ReleaseEscrowJob`. Cela nécessite un driver de queue autre que `sync` et un worker actif ; avec `sync`, aucune libération automatique n'est planifiée.
 
-### 3. Consulter l'historique (Escrow Transactions)
+### 4. Consulter l'historique (Escrow Transactions)
 
 Récupérer facilement l'historique des transactions liées à la plateforme par l'utilisateur connecté en passant par la relation Eloquent :
 
@@ -152,6 +178,22 @@ L'endpoint à configurer est :
 - La route est enregistrée dans le groupe `api` (pas de CSRF). Si `FEDAPAY_WEBHOOK_SECRET` est absent, le webhook répond `500` et rien n'est traité.
 - Le client et le prestataire ne sont **jamais** lus depuis la requête du webhook : renseignez-les à la création de la transaction FedaPay via `custom_metadata` (`client_id` et `prestataire_id`).
 - Le traitement passe par la queue (5 essais avec backoff) : lancez un worker (`php artisan queue:work`).
+
+---
+
+## ⬆️ Mise à niveau depuis la v1.2
+
+Ces changements corrigent des failles de sécurité et modifient l'utilisation du package :
+
+1. Lancez `php artisan migrate`.
+2. Ajoutez `client_id` et `prestataire_id` dans les `custom_metadata` de vos transactions FedaPay.
+3. Passez le montant attendu en 3ᵉ argument de `chargeEscrow()`.
+4. Activez le planificateur Laravel.
+5. Un utilisateur lié à des transactions ne peut plus être supprimé de la base : anonymisez-le ou utilisez les `SoftDeletes`.
+
+Les paiements déjà enregistrés sont considérés comme utilisés : `chargeEscrow()` les refusera. Leur libération fonctionne normalement.
+
+Avec **SQLite sous Laravel 10**, une base existante conserve la suppression en cascade, car ce driver ne sait pas modifier une clé étrangère.
 
 ---
 

@@ -13,8 +13,8 @@ return new class extends Migration {
         Schema::create('transactions', function (Blueprint $table) {
             $table->uuid('id')->primary();
             $table->string('transaction_id')->unique()->nullable();  // ID coming from FedaPay
-            $table->foreignUuid('client_id')->constrained('users')->onDelete('cascade');
-            $table->foreignUuid('prestataire_id')->constrained('users')->onDelete('cascade');
+            $table->foreignUuid('client_id')->constrained('users')->restrictOnDelete();
+            $table->foreignUuid('prestataire_id')->constrained('users')->restrictOnDelete();
             $table->decimal('amount', 10, 2);
             $table->string('currency', 3)->default('XOF');
             $table->string('description')->nullable();

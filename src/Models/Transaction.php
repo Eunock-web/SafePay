@@ -26,6 +26,7 @@ class Transaction extends Model
     protected $casts = [
         'amount' => 'decimal:2',
         'commission' => 'decimal:2',
+        'charged_at' => 'datetime',
     ];
 
     public function client(): BelongsTo

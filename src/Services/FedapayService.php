@@ -26,8 +26,8 @@ class FedapayService{
                 // Verify the status of the transaction in question
                 $transaction = FedaPayTransaction::retrieve($transactionId);
 
-                // Check transaction status
-                if ($transaction->status !== 'approved') {
+                // `transferred`: paid, and FedaPay already moved the funds to the merchant's account.
+                if (!in_array($transaction->status, ['approved', 'transferred'], true)) {
                     return [
                         'success' => false,
                         'message' => 'Transaction denied',
@@ -45,6 +45,18 @@ class FedapayService{
                 return [
                     'success' => false,
                     'error' => 'Une erreur est survenue lors de la vérification de la transaction.',
+                ];
+            }
+        }
+
+        public function retrievePayout(string $payoutId): array {
+            try {
+                return ['success' => true, 'data' => FedapayPayout::retrieve($payoutId)];
+            } catch (\Exception $e) {
+                Log::error('FedaPay retrievePayout exception: ' . $e->getMessage(), ['payout_id' => $payoutId]);
+                return [
+                    'success' => false,
+                    'error' => 'Une erreur est survenue lors de la vérification du versement.',
                 ];
             }
         }

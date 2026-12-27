@@ -5,8 +5,11 @@ use Safepay\Models\Transaction;
 use Safepay\Services\EscrowService;
 
 trait HasPayments {
-    public function chargeEscrow(string $transactionId, string $prestataireId){
-        return app(EscrowService::class)->handleTransaction($transactionId, $prestataireId, $this->getKey());
+    /**
+     * Use a FedaPay payment made by this user to validate an order. Succeeds only once per transaction.
+     */
+    public function chargeEscrow(string $transactionId, string $prestataireId, int|float $expectedAmount): array {
+        return app(EscrowService::class)->charge($transactionId, (string) $this->getKey(), $prestataireId, $expectedAmount);
     }
 
     public function releaseEscrow(string $transactionId){

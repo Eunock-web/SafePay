@@ -43,7 +43,7 @@ class EscrowServiceTest extends TestCase
             'amount' => 5000,
             'mode' => 'mobile_money',
             'description' => 'Test payment',
-            'custom_metadata' => []
+            'custom_metadata' => ['client_id' => 'client_uuid', 'prestataire_id' => 'prestataire_uuid']
         ];
 
         $this
@@ -79,7 +79,7 @@ class EscrowServiceTest extends TestCase
             'amount' => 5000,
             'mode' => 'mobile_money',
             'description' => 'Failed payment',
-            'custom_metadata' => []
+            'custom_metadata' => ['client_id' => 'client_uuid', 'prestataire_id' => 'prestataire_uuid']
         ];
 
         $this
@@ -132,7 +132,8 @@ class EscrowServiceTest extends TestCase
         ]);
 
         $this->fedapayMock->shouldReceive('verifyCollect')->andReturn(['success' => true, 'data' => (object) [
-            'id' => 'fedapay_tx_900', 'status' => 'approved', 'amount' => 5000, 'custom_metadata' => []
+            'id' => 'fedapay_tx_900', 'status' => 'approved', 'amount' => 5000,
+            'custom_metadata' => ['client_id' => 'client_uuid', 'prestataire_id' => 'prestataire_uuid']
         ]]);
 
         $this->escrowService->handleTransaction('fedapay_tx_900', 'prestataire_uuid');
@@ -185,7 +186,8 @@ class EscrowServiceTest extends TestCase
     private function fakeApprovedPayment(string $id): void
     {
         $this->fedapayMock->shouldReceive('verifyCollect')->andReturn(['success' => true, 'data' => (object) [
-            'id' => $id, 'status' => 'approved', 'amount' => 5000, 'custom_metadata' => []
+            'id' => $id, 'status' => 'approved', 'amount' => 5000,
+            'custom_metadata' => ['client_id' => 'c1', 'prestataire_id' => 'p1']
         ]]);
     }
 
@@ -243,6 +245,8 @@ class EscrowServiceTest extends TestCase
 
         $payout = Mockery::mock();
         $payout->id = 77;
+        $payout->status = 'sent';
+        $this->fakeApprovedPayment('tx_pay');
         $payout->shouldReceive('sendNow')->once();
         $this->fedapayMock->shouldReceive('payout')->once()
             ->with(Mockery::on(fn ($d) => $d['amount'] === 4875))
