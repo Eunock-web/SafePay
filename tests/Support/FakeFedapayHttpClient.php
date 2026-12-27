@@ -18,6 +18,14 @@ class FakeFedapayHttpClient
 
     public bool $sendTimesOut = false;
 
+    public bool $payoutsDown = false;
+
+    /** @var array<string, string> Code ISO par currency_id ; un id absent simule une API injoignable. */
+    public array $currencies = ['1' => 'XOF', '2' => 'GNF'];
+
+    /** Exécuté juste après la création d'un payout, pour simuler une libération concurrente. */
+    public ?\Closure $onPayoutCreated = null;
+
     private int $lastPayoutId = 0;
 
     public function request($method, $url, $params, $headers): array
@@ -31,7 +39,21 @@ class FakeFedapayHttpClient
                 : [json_encode(['message' => 'Not found']), 404, []];
         }
 
+        if (preg_match('#^/currencies/(\d+)$#', $path, $match)) {
+            return isset($this->currencies[$match[1]])
+                ? $this->json(['v1/currency' => ['klass' => 'v1/currency', 'id' => (int) $match[1], 'iso' => $this->currencies[$match[1]]]])
+                : [json_encode(['message' => 'Unavailable']), 503, []];
+        }
+
+        if ($path === '/payouts' && $this->payoutsDown) {
+            return [json_encode(['message' => 'Unavailable']), 503, []];
+        }
+
         if ($path === '/payouts') {
+            if ($this->onPayoutCreated) {
+                ($this->onPayoutCreated)();
+            }
+
             return $this->json(['v1/payout' => $this->payout(++$this->lastPayoutId, 'pending')]);
         }
 

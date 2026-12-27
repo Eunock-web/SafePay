@@ -10,24 +10,20 @@ class Transaction extends Model
 {
     use HasUuids;
 
-    protected $fillable = [
-        'transaction_id',
-        'client_id',
-        'prestataire_id',
-        'amount',
-        'currency',
-        'description',
-        'payment_method',
-        'commission',
-        'payout_id',
-        'status'
-    ];
+    // No $fillable: every column decides who gets paid, how much or when. Only EscrowService writes them.
 
     protected $casts = [
         'amount' => 'decimal:2',
         'commission' => 'decimal:2',
         'charged_at' => 'datetime',
+        'release_at' => 'datetime',
+        'release_attempts' => 'integer',
     ];
+
+    public function getTable(): string
+    {
+        return config('safepay.table_prefix', '') . 'transactions';
+    }
 
     public function client(): BelongsTo
     {

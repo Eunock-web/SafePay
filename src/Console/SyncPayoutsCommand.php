@@ -15,6 +15,8 @@ class SyncPayoutsCommand extends Command
 
     public function handle(EscrowService $escrowService): int
     {
+        $escrowService->unlockInterruptedReleases();
+
         Transaction::where('status', TransactionStatus::Releasing->value)
             ->whereNotNull('payout_id')
             ->lazyById()

@@ -27,14 +27,15 @@ class WebhookController extends Controller
         } catch (\UnexpectedValueException $e) {
             Log::error('Webhook payload invalide: ' . $e->getMessage());
             return response()->json(['success' => false, 'message' => 'Invalid payload'], 403);
-        } catch (\FedaPay\Error\SignatureVerification $e) {
+        } catch (\Exception $e) {
+            // SignatureVerification, mais aussi les erreurs du SDK sur un en-tête malformé.
             Log::error('Webhook signature invalide: ' . $e->getMessage());
             return response()->json(['success' => false, 'message' => 'Invalid signature'], 403);
         }
 
         $transactionId = data_get($event, 'entity.id');
 
-        if (!in_array($event->name, ['transaction.approved', 'transaction.canceled'], true) || empty($transactionId)) {
+        if (!in_array($event->name, ['transaction.approved', 'transaction.canceled', 'transaction.declined'], true) || empty($transactionId)) {
             // 200 : l'événement est volontairement ignoré, inutile que FedaPay le renvoie.
             return response()->json(['success' => true, 'message' => 'Event ignored']);
         }

@@ -3,6 +3,7 @@ namespace Safepay;
 
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\ServiceProvider;
+use Safepay\Console\ReleaseDueCommand;
 use Safepay\Console\SyncPayoutsCommand;
 use Safepay\Services\EscrowService;
 use Safepay\Services\FedapayService;
@@ -29,17 +30,23 @@ class SafePayServiceProvider extends ServiceProvider{
         // pour que les migrations ajoutées par une mise à jour soient chargées même si les anciennes sont publiées.
         foreach (glob(__DIR__.'/../database/migrations/*.php') as $migration) {
             $name = substr(basename($migration), strlen('0000_00_00_000000'));
+            // Une migration de l'application peut porter le même nom : seules les nôtres contiennent cette colonne.
+            $published = array_filter(
+                glob(database_path('migrations/*'.$name)) ?: [],
+                fn (string $file) => str_contains(file_get_contents($file), 'prestataire_id')
+            );
 
-            if (empty(glob(database_path('migrations/*'.$name)))) {
+            if ($published === []) {
                 $this->loadMigrationsFrom($migration);
             }
         }
         $this->loadRoutesFrom(__DIR__.'/../routes/safepay.php');
 
         if ($this->app->runningInConsole()) {
-            $this->commands([SyncPayoutsCommand::class]);
+            $this->commands([ReleaseDueCommand::class, SyncPayoutsCommand::class]);
             $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
                 $schedule->command(SyncPayoutsCommand::class)->everyFiveMinutes();
+                $schedule->command(ReleaseDueCommand::class)->everyFiveMinutes();
             });
         }
     }

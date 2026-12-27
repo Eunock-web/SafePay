@@ -2,76 +2,15 @@
 
 namespace Safepay\Tests\Feature;
 
-use FedaPay\Requestor;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use RuntimeException;
 use Safepay\Jobs\ProcessWebhook;
-use Safepay\Models\Transaction;
-use Safepay\Tests\Support\FakeFedapayHttpClient;
-use Safepay\Tests\Support\User;
-use Safepay\Tests\TestCase;
+use Safepay\Tests\Support\FedapayTestCase;
 
-class EscrowSecurityTest extends TestCase
+class EscrowSecurityTest extends FedapayTestCase
 {
-    private FakeFedapayHttpClient $fedapay;
-
-    protected function defineEnvironment($app): void
-    {
-        parent::defineEnvironment($app);
-        $app['config']->set('database.connections.sqlite.foreign_key_constraints', true);
-        $app['config']->set('auth.providers.users.model', User::class);
-    }
-
-    protected function setUp(): void
-    {
-        parent::setUp();
-
-        Schema::create('users', function ($table) {
-            $table->uuid('id')->primary();
-            foreach (['firstname', 'lastname', 'email', 'phone'] as $column) {
-                $table->string($column)->nullable();
-            }
-        });
-
-        foreach (['client', 'seller', 'attacker', 'accomplice'] as $id) {
-            User::create(['id' => $id, 'firstname' => $id, 'lastname' => 'Test', 'email' => "$id@example.test", 'phone' => '60000000']);
-        }
-
-        $this->fedapay = new FakeFedapayHttpClient();
-        $this->fedapay->transactions['1001'] = [
-            'id' => 1001,
-            'status' => 'approved',
-            'amount' => 50000,
-            'mode' => 'mtn_open',
-            'custom_metadata' => ['client_id' => 'client', 'prestataire_id' => 'seller'],
-        ];
-        Requestor::setHttpClient($this->fedapay);
-    }
-
-    protected function tearDown(): void
-    {
-        Requestor::setHttpClient(null);
-        parent::tearDown();
-    }
-
-    private function user(string $id): User
-    {
-        return User::findOrFail($id);
-    }
-
-    private function storedStatus(): ?string
-    {
-        return Transaction::where('transaction_id', '1001')->value('status');
-    }
-
-    private function lockPayment(): void
-    {
-        $this->assertTrue($this->user('client')->chargeEscrow('1001', 'seller', 50000)['success']);
-    }
-
     // Faille 1 : détournement du paiement d'un tiers
 
     /** @test */
@@ -239,11 +178,12 @@ class EscrowSecurityTest extends TestCase
     }
 
     /** @test */
-    public function the_sync_command_is_scheduled(): void
+    public function the_commands_are_scheduled(): void
     {
         $commands = array_map(fn ($event) => $event->command, $this->app->make(Schedule::class)->events());
 
         $this->assertNotEmpty(preg_grep('/safepay:sync-payouts/', $commands));
+        $this->assertNotEmpty(preg_grep('/safepay:release-due/', $commands));
     }
 
     // Faille 5 : versement d'un paiement remboursé
@@ -253,6 +193,17 @@ class EscrowSecurityTest extends TestCase
     {
         $this->lockPayment();
         $this->fedapay->transactions['1001']['status'] = 'refunded';
+
+        $this->assertFalse($this->user('client')->releaseEscrow('1001')['success']);
+        $this->assertSame('refunded', $this->storedStatus());
+        $this->assertCount(0, $this->fedapay->sent('/payouts'));
+    }
+
+    /** @test */
+    public function a_partially_refunded_payment_stays_in_escrow(): void
+    {
+        $this->lockPayment();
+        $this->fedapay->transactions['1001']['status'] = 'approved_partially_refunded';
 
         $this->assertFalse($this->user('client')->releaseEscrow('1001')['success']);
         $this->assertSame('escrow_lock', $this->storedStatus());
